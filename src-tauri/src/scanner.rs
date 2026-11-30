@@ -711,7 +711,15 @@ pub fn find_primary_game_executable(root: &Path) -> Option<PathBuf> {
         "launcher",
         "updater",
         "dotnet",
+        "qtwebengine",
+        "webhelper",
+        "webview",
+        "blizzardbrowser",
+        "sendrpt",
+        "redprelauncher",
     ];
+    let ignore_exact_names = ["scc.exe"];
+    let ignore_dir_segments = ["\\tools\\", "\\redmod\\", "\\fmodcli\\", "\\support\\", "\\webview2\\"];
 
     let mut candidates: Vec<(u64, PathBuf)> = Vec::new();
     for entry in WalkDir::new(root)
@@ -728,7 +736,13 @@ pub fn find_primary_game_executable(root: &Path) -> Option<PathBuf> {
         if !fname.ends_with(".exe") {
             continue;
         }
-        if ignore_substrings.iter().any(|s| fname.contains(s)) {
+        if ignore_exact_names.contains(&fname.as_str())
+            || ignore_substrings.iter().any(|s| fname.contains(s))
+        {
+            continue;
+        }
+        let full_lower = entry.path().to_string_lossy().to_ascii_lowercase();
+        if ignore_dir_segments.iter().any(|seg| full_lower.contains(seg)) {
             continue;
         }
         let size = entry.metadata().map(|m| m.len()).unwrap_or(0);

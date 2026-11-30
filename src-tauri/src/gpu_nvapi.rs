@@ -939,7 +939,7 @@ pub fn clear_game_dlss_profile_blocks(exe_names: &[String]) -> usize {
             }
 
             let mut cleared_profiles = 0usize;
-            const BLOCKING_IDS: [u32; 10] = [
+            const BLOCKING_IDS: [u32; 14] = [
                 0x10E4_1E01,
                 0x10E4_1DF3,
                 0x10E4_1E02,
@@ -950,6 +950,10 @@ pub fn clear_game_dlss_profile_blocks(exe_names: &[String]) -> usize {
                 0x10AF_B768,
                 0x10BD_9423,
                 0x10E4_1E06,
+                0x1030_8298, // Override DLSSG mode
+                0x104D_6667, // Override DLSSG multi-frame count
+                0x1056_2D0F, // Override maximum DLSSG dynamic multi frame count
+                0x10CF_4125, // Override DLSSG Target Frame Rate
             ];
 
             for exe in exe_names {

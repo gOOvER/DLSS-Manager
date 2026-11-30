@@ -11,6 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.5] - 2026-11-30
+
+### Changed
+- **Dependencies (`src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`):** Updated `zip` to `9.8.2`, `anyhow` to `1.0.105`, and `sha2` to `0.11.2`.
+
+### Fixed
+- **Primary Executable Detection for DRS Profile Binding (`src-tauri/src/scanner.rs`):**
+  - Excluded auxiliary helper/compiler binaries and subdirectories (`scc.exe`, `QtWebEngineProcess.exe`, `EpicWebHelper.exe`, `msedgewebview2.exe`, `BlizzardBrowser.exe`, `\tools\`, `\redmod\`, `\fmodcli\`, `\support\`, `\webview2\`) from `find_primary_game_executable`, fixing false `.exe` bindings on **Cyberpunk 2077** (`Cyberpunk2077.exe` instead of `tools\redmod\bin\scc.exe`) and **Space Engineers 2** (`SpaceEngineers2.exe` instead of `QtWebEngineProcess.exe`).
+- **Stale Per-Game MFG Cleanup on Inheriting Profiles (`src-tauri/src/gpu_nvapi.rs`):**
+  - Included the 4 DLSS-G MFG DRS keys (`0x10308298`, `0x104D6667`, `0x10562D0F`, `0x10CF4125`) in `clear_game_dlss_profile_blocks` so stale `MFG_FPS = 0` entries on inheriting profiles (such as **Star Citizen**) are automatically cleaned on startup.
+
 ## [1.0.4] - 2026-11-27
 
 ### Fixed
