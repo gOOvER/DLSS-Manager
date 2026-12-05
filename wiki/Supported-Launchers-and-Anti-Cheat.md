@@ -25,12 +25,12 @@
 **Star Citizen** benefits tremendously from DLSS 4 / 4.5 Transformer upscaling (much sharper cockpit MFD text, cleaner HUD elements, and crisp distant ship hulls), but has two important technical characteristics:
 
 ### How Does EasyAntiCheat Handle `Bin64\nvngx_dlss.dll` in Star Citizen?
-1. Star Citizen uses **EasyAntiCheat (EAC)**, which verifies that `LIVE\Bin64\nvngx_dlss.dll` carries a valid, untampered **official NVIDIA Authenticode digital signature**.
-2. **Official NVIDIA-signed `nvngx_dlss.dll` updates (`v310.9.16.0`, DLSS 4.5) work safely with EAC!** Before copying `nvngx_dlss.dll`, DLSS Manager verifies the cryptographic signature via `wintrust.dll!WinVerifyTrust`. (Only unsigned third-party wrapper DLLs like custom `dxgi.dll` / `nvngx.dll` injectors are blocked by EAC).
-3. **Why You Need BOTH the DLL Update AND the Driver DRS Preset:**
-   - **Step 1 — Update the DLL (`⚡ Update` to `v310.9.16.0`):** Star Citizen ships with an older DLSS 4.0 binary (`v310.2.1.0`) that only contains Gen 1 weights and lacks **DLSS 4.5 (`Preset L`, `Preset M`, and refined Gen 2 `Preset K` weights)**. Updating the DLL puts the full **74.18 MB DLSS 4.5 (`v310.9.16.0`)** binary into `Bin64\`.
-   - **Step 2 — Apply the Driver DRS Preset (`✨ Apply Optimal Preset (Preset K)`):** Even with the new `v310.9.16.0` DLL in `Bin64\`, Star Citizen's engine requests `Preset E` (classic CNN, `r.TSR.UpscalingPreset = 0`) by default unless the NVIDIA driver overrides it!
-   - Clicking **✨ Apply Optimal Preset (Preset K)** writes the override enable flag (`0x10E41DF3 = 1`) and **`Preset K` (`0x10E41DF7 = 0x0B`)** directly into the NVIDIA driver profile **`"Squadron 42 - Star Citizen"`** (`starcitizen.exe`), and the **NVIDIA App Whitelist Unlocker** (`🔓 Unlock All Games`) prevents NVIDIA App from resetting that override back to `0`.
+1. Star Citizen uses **EasyAntiCheat (EAC)** together with the **Vulkan** renderer. After NVIDIA driver or EAC module updates, replacing `LIVE\Bin64\nvngx_dlss.dll` on disk can cause Star Citizen to reject NGX initialization (`GPU: DLSS Support = Unavailable`).
+2. **Recommended & Protected Setup (`🛡️ Driver DRS Only`):** DLSS Manager protects Star Citizen as **`driver_override_only`** so **Update All** leaves the original `Bin64\nvngx_dlss.dll` (`v310.2.1.0`) untouched on disk.
+3. **How You Still Get DLSS 4.5 Transformer (`Preset K`) Safely:**
+   - **Step 1 — Keep the Stock DLL (`Bin64\nvngx_dlss.dll`):** Do not overwrite the bundled DLL on disk. If you updated a GeForce driver and DLSS disappears, also clear `%LOCALAPPDATA%\Star Citizen\starcitizen_*\shaders` and `vulkanshadercache`.
+   - **Step 2 — Apply the Driver DRS Preset (`✨ Apply Optimal Preset (Preset K)`):** Clicking **✨ Apply Optimal Preset (Preset K)** writes `NGX_DLSS_SR_OVERRIDE_ID` (`0x10E41E01 = 1`) and **`Preset K`** (`0x10E41DF3 = 0x0B`) directly into the NVIDIA driver profile **`"Squadron 42 - Star Citizen"`** (`starcitizen.exe`). Together with the local NVIDIA **NGX OTA cache (`v310.9.16`)**, the driver injects the latest Transformer Gen 2 model at runtime without modifying any game files.
+   - **Step 3 — NVIDIA App Whitelist Unlocker:** Ensures `Disable_*_Override`, `IsOpsSupported`, and `DLSS_Override_No_OPS` are unlocked so NVIDIA App does not reset the Star Citizen DRS profile back to `0`.
 
 ### Recommended In-Game Settings for Star Citizen
 - **Graphics Renderer:** `Vulkan` *(or DirectX 11)*

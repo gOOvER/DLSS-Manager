@@ -66,9 +66,13 @@ pub fn default_seed_game_db() -> Vec<GameProfileEntry> {
                 "star citizen (hotfix)".to_string(),
             ],
             match_executables: vec!["starcitizen.exe".to_string()],
-            anticheat_status: "signed_only".to_string(),
+            anticheat_status: "driver_override_only".to_string(),
             supported_techs: vec!["DLSS".to_string()],
             unsupported_techs: vec![
+                UnsupportedTechNote {
+                    tech: "Manual DLL Swap".to_string(),
+                    reason: "EasyAntiCheat & Vulkan NGX can reject modified nvngx_dlss.dll files in Bin64 (causing 'GPU: DLSS Support = Unavailable' after driver/EAC updates). Keep the stock DLL and use NVIDIA Driver DRS (Preset K) + NGX OTA instead.".to_string(),
+                },
                 UnsupportedTechNote {
                     tech: "FSR 3/4 & TSR".to_string(),
                     reason: "AMD FSR 2 and CIG TSR are compiled directly into StarCitizen.exe & Data.p4k shaders (no external FSR DLL in Bin64).".to_string(),
@@ -83,7 +87,7 @@ pub fn default_seed_game_db() -> Vec<GameProfileEntry> {
                 },
             ],
             warning_banner: Some(
-                "EasyAntiCheat monitors Bin64: Only official NVIDIA-signed nvngx_dlss.dll builds (full all-presets production build) and NVIDIA Driver DRS Presets (Preset K) are supported."
+                "EasyAntiCheat + Vulkan Schutz: Original-nvngx_dlss.dll in Bin64 unverändert lassen und stattdessen NVIDIA Driver DRS (Preset K) + NGX OTA nutzen."
                     .to_string(),
             ),
             recommended_sr_preset: Some("Preset K".to_string()),
@@ -91,7 +95,7 @@ pub fn default_seed_game_db() -> Vec<GameProfileEntry> {
             recommended_fg_preset: None,
             recommended_settings: vec![
                 "Upscaling: DLSS (Quality or Balanced at 1440p/4K)".to_string(),
-                "NVIDIA DLSS Preset: Preset K (DLSS 4.0 mit Original-DLL v310.2.1 · DLSS 4.5 erst nach DLL-Update auf v310.9.16)".to_string(),
+                "NVIDIA DLSS Preset: Preset K via Driver DRS + NGX OTA (Original-DLL in Bin64 behalten)".to_string(),
                 "Graphics Renderer: Vulkan".to_string(),
             ],
         },

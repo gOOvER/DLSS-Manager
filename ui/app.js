@@ -138,6 +138,11 @@ const I18N = {
     settings_global_mfg_default: "Default (Kein globales MFG · Empfohlen)",
     settings_global_mfg_off: "Off (Global deaktivieren)",
     btn_restart_nv_services: "🔄 NVIDIA Dienst neu starten",
+    settings_shader_cache_title: "🧹 GPU Shader-Caches (NVIDIA & DirectX)",
+    settings_shader_cache_sub:
+      "Bereinigt zwischengespeicherte GPU-Shader (DXCache, GLCache, D3DSCache). Hilft nach Treiber-Updates oder DLL-Wechseln gegen DLSS-/Vulkan-Erkennungsprobleme und Stuttering. Laufende/gesperrte Dateien werden sicher übersprungen.",
+    btn_refresh_shader_cache: "🔄 Aktualisieren",
+    btn_clear_gpu_shader_caches: "🧹 Alle GPU-Caches leeren",
     settings_tech_scope_title: "Aktivierte Upscaler-Technologien",
     settings_tech_scope_sub: "Wähle aus, welche Technologiegruppen auf Updates geprüft und bei Massen-Updates berücksichtigt werden sollen.",
     settings_custom_folders_title: "Eigene Spieleordner",
@@ -246,6 +251,11 @@ const I18N = {
     settings_global_mfg_default: "Default (No Global MFG · Recommended)",
     settings_global_mfg_off: "Off (Disable Globally)",
     btn_restart_nv_services: "🔄 Restart NVIDIA Service",
+    settings_shader_cache_title: "🧹 GPU Shader Caches (NVIDIA & DirectX)",
+    settings_shader_cache_sub:
+      "Clears cached GPU shaders (DXCache, GLCache, D3DSCache). Helpful after driver updates or DLL swaps to resolve DLSS/Vulkan detection issues and stuttering. Locked files in use are safely skipped.",
+    btn_refresh_shader_cache: "🔄 Refresh",
+    btn_clear_gpu_shader_caches: "🧹 Clear All GPU Caches",
     settings_tech_scope_title: "Enabled Upscaler Technologies",
     settings_tech_scope_sub: "Choose which technology groups should be checked for updates and included in batch updates.",
     settings_custom_folders_title: "Custom Game Folders",
@@ -2933,6 +2943,9 @@ window.openGameDllModal = function (gameId) {
       ${dbCompatibilityPanel}
     </div>
     <div class="modal-footer">
+      <button class="btn btn-secondary" id="btn-clear-game-shader-cache" style="display:none" onclick="clearGameShaderCacheNow('${game.id}')">
+        🧹 ${de ? "Shader-Cache leeren" : "Clear Shader Cache"}
+      </button>
       ${game.has_backups
       ? `<button class="btn btn-secondary" onclick="restoreAllGameBackups('${game.id}')">
                ⏪ ${de ? "Alle Backups wiederherstellen" : "Restore All Backups"}
@@ -2955,6 +2968,25 @@ window.openGameDllModal = function (gameId) {
   `;
 
   backdrop.style.display = "flex";
+
+  const gameCacheBtn = document.getElementById("btn-clear-game-shader-cache");
+  if (gameCacheBtn) {
+    invoke("get_game_shader_cache_summary_cmd", { gameId: game.id })
+      .then((summary) => {
+        if (!summary || !summary.locations || summary.locations.length === 0 || summary.total_files === 0) {
+          gameCacheBtn.style.display = "none";
+          return;
+        }
+        const sizeLabel = formatBytesHuman(summary.total_bytes || 0);
+        const foldersTip = summary.locations.map((l) => `${l.label}: ${l.path}`).join("\n");
+        gameCacheBtn.textContent = `🧹 ${de ? "Shader-Cache leeren" : "Clear Shader Cache"} (${sizeLabel})`;
+        gameCacheBtn.title = foldersTip;
+        gameCacheBtn.style.display = "inline-flex";
+      })
+      .catch(() => {
+        gameCacheBtn.style.display = "none";
+      });
+  }
 
   const drsBadgeEl = document.getElementById("live-drs-readback-badge");
   if (drsBadgeEl) {
@@ -4118,6 +4150,99 @@ document.addEventListener("DOMContentLoaded", async () => {
     btnHubRestartNv.addEventListener("click", () => runRestartNvidiaServices(btnHubRestartNv));
   }
 
+  function formatBytesHuman(bytes) {
+    const b = Number(bytes) || 0;
+    if (b >= 1024 * 1024 * 1024) return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+    if (b >= 1024) return `${(b / 1024).toFixed(0)} KB`;
+    return `${b} B`;
+  }
+  window.formatBytesHuman = formatBytesHuman;
+
+  async function refreshGpuShaderCacheSummary() {
+    const listEl = document.getElementById("gpu-shader-cache-list");
+    const totalEl = document.getElementById("gpu-shader-cache-total");
+    if (!listEl) return;
+    const de = isDe();
+    try {
+      const summary = await invoke("get_gpu_shader_cache_summary_cmd");
+      if (!summary || !summary.locations || summary.locations.length === 0) {
+        listEl.innerHTML = `<span class="muted" style="font-size:0.82rem">${de ? "Keine GPU Shader-Caches gefunden." : "No GPU shader caches found."}</span>`;
+        if (totalEl) totalEl.textContent = "";
+        return;
+      }
+      listEl.innerHTML = summary.locations
+        .map((loc) => {
+          const sz = formatBytesHuman(loc.size_bytes);
+          return `<span class="badge-version" title="${escapeHtml(loc.path)}" style="font-size:0.78rem;padding:4px 8px">
+            ${escapeHtml(loc.label)}: <strong>${sz}</strong> (${loc.file_count} ${de ? "Dateien" : "files"})
+          </span>`;
+        })
+        .join("");
+      if (totalEl) {
+        totalEl.textContent = de
+          ? `Gesamt: ${formatBytesHuman(summary.total_bytes)} (${summary.total_files} Dateien)`
+          : `Total: ${formatBytesHuman(summary.total_bytes)} (${summary.total_files} files)`;
+      }
+    } catch (err) {
+      listEl.innerHTML = `<span class="muted" style="font-size:0.82rem">${escapeHtml(String(err))}</span>`;
+    }
+  }
+
+  async function clearGpuShaderCachesNow(triggerBtn) {
+    const de = isDe();
+    try {
+      if (triggerBtn) triggerBtn.disabled = true;
+      const res = await invoke("clear_gpu_shader_caches_cmd", { locationIds: null });
+      await refreshGpuShaderCacheSummary();
+      const freed = formatBytesHuman(res?.freed_bytes || 0);
+      const removed = res?.removed_files || 0;
+      const skipped = res?.skipped_files || 0;
+      showToast(
+        de
+          ? `🧹 GPU Shader-Caches geleert: ${removed} Dateien entfernt (${freed} frei${skipped > 0 ? `, ${skipped} gesperrt/übersprungen` : ""}).`
+          : `🧹 GPU shader caches cleared: ${removed} files removed (${freed} freed${skipped > 0 ? `, ${skipped} locked/skipped` : ""}).`
+      );
+    } catch (err) {
+      showToast(String(err), true);
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  }
+
+  window.clearGameShaderCacheNow = async function (gameId) {
+    const de = isDe();
+    const btn = document.getElementById("btn-clear-game-shader-cache");
+    try {
+      if (btn) btn.disabled = true;
+      const res = await invoke("clear_game_shader_cache_cmd", { gameId });
+      const freed = formatBytesHuman(res?.freed_bytes || 0);
+      const removed = res?.removed_files || 0;
+      const skipped = res?.skipped_files || 0;
+      if (btn) {
+        btn.style.display = skipped > 0 ? "inline-flex" : "none";
+        btn.disabled = false;
+      }
+      showToast(
+        de
+          ? `🧹 Spiel-Shader-Cache geleert: ${removed} Dateien entfernt (${freed} frei${skipped > 0 ? `, ${skipped} gesperrt` : ""}).`
+          : `🧹 Game shader cache cleared: ${removed} files removed (${freed} freed${skipped > 0 ? `, ${skipped} locked` : ""}).`
+      );
+    } catch (err) {
+      if (btn) btn.disabled = false;
+      showToast(String(err), true);
+    }
+  };
+
+  const btnRefreshShaderCache = document.getElementById("btn-refresh-shader-cache");
+  if (btnRefreshShaderCache) {
+    btnRefreshShaderCache.addEventListener("click", () => refreshGpuShaderCacheSummary());
+  }
+  const btnClearGpuShaderCaches = document.getElementById("btn-clear-gpu-shader-caches");
+  if (btnClearGpuShaderCaches) {
+    btnClearGpuShaderCaches.addEventListener("click", () => clearGpuShaderCachesNow(btnClearGpuShaderCaches));
+  }
+
   document.querySelectorAll("[data-url]").forEach((btn) => {
     btn.addEventListener("click", () => {
       openExternalUrl(btn.dataset.url);
@@ -4144,6 +4269,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     const initial = await invoke("get_initial_state");
     applyPayload(initial);
     refreshNvidiaAppWhitelistStatus();
+    refreshGpuShaderCacheSummary();
     if (!initial.games || initial.games.length === 0) {
       setStartupStatus(
         "🔍 Scanne Launcher & Spieleordner nach Upscaler-DLLs…",

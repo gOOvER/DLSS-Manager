@@ -72,8 +72,8 @@ Complete technical documentation, guides, and troubleshooting are available in t
       Instant startup, low memory footprint, embedded <strong>SQLite (WAL + FTS5)</strong> database, connection-pooled async HTTP engine, and native Win32 PE version parser without loading untrusted DLLs into memory.
     </td>
     <td width="33%" valign="top">
-      <h3>🎛️ Direct NVIDIA Driver DRS Presets</h3>
-      Configure global and per-game <strong>DLSS Super Resolution (Preset J / K / L / M)</strong>, <strong>Ray Reconstruction (Preset D / F)</strong>, and <strong>Frame Generation (Preset A / B / Latest)</strong> directly in the NVIDIA driver via <code>nvapi64.dll</code> — including automatic startup enforcement and clean profile deletion (<code>NvAPI_DRS_DeleteProfileSetting</code>).
+      <h3>🎛️ Direct NVIDIA Driver DRS &amp; Shader Cache Cleaner</h3>
+      Configure global and per-game <strong>DLSS Super Resolution (Preset J / K / L / M)</strong>, <strong>Ray Reconstruction (Preset D / F)</strong>, and <strong>Frame Generation (Preset A / B / Latest)</strong> directly in the NVIDIA driver via <code>nvapi64.dll</code> — plus 1-click <strong>GPU &amp; Per-Game Shader Cache Cleanup</strong> (NVIDIA DXCache/GLCache, D3DSCache, Star Citizen Vulkan PSO &amp; Steam shader caches).
     </td>
     <td width="33%" valign="top">
       <h3>🟢 Official NVIDIA Upstream Only</h3>

@@ -11,6 +11,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **GPU & Per-Game Shader Cache Cleaner (`src-tauri/src/shader_cache.rs`, `src-tauri/src/lib.rs`, `ui/index.html`, `ui/app.js`):**
+  - Added a **🧹 GPU Shader Caches (NVIDIA & DirectX)** maintenance card in **Settings** showing live size & file counts for `NVIDIA DXCache`, `NVIDIA GLCache`, `DirectX Shader Cache (D3DSCache)` (plus AMD/Intel caches if present) with one-click cleanup that safely skips locked files in use.
+  - Added a per-game **🧹 Clear Shader Cache** button in the **Game Details** modal that detects and safely cleans game-specific shader/Vulkan PSO caches (including **Star Citizen** `shaders` & `vulkanshadercache` under `%LOCALAPPDATA%\Star Citizen\*` while preserving `GraphicsSettings`, Steam `shadercache/<appid>`, and local `shadercache` folders).
+
+### Changed
+- **Star Citizen Protected as `Driver DRS Only` (`src-tauri/src/game_db.rs`, `src-tauri/src/lib.rs`, `wiki/Supported-Launchers-and-Anti-Cheat.md`):**
+  - Switched the built-in **Star Citizen** compatibility profile from `signed_only` to `driver_override_only` and updated `update_all_games` to skip all `driver_override_only` / `drs_only` / `blocked` profiles so **Update All** keeps the original `Bin64\nvngx_dlss.dll` intact (preventing EasyAntiCheat / Vulkan NGX `GPU: DLSS Support = Unavailable` regressions after driver updates) while continuing to apply **Preset K** via NVIDIA Driver DRS + NGX OTA.
+
+### Fixed
+- **NVIDIA App `DLSS_Override_No_OPS` & Post-Service-Restart DRS Re-Apply (`src-tauri/src/nvapp_whitelist.rs`, `src-tauri/src/lib.rs`):**
+  - Also detect and unlock `"DLSS_Override_No_OPS": false` → `true` inside `ApplicationStorage.json` (matching `fingerprint.db`).
+  - Automatically clear stale `0`-blockers and re-apply global & per-game NVIDIA DRS presets immediately after `restart_nvidia_services_cmd` (**Restart NVIDIA Service**) completes.
+
 ## [1.0.5] - 2026-11-30
 
 ### Changed

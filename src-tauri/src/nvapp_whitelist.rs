@@ -157,6 +157,10 @@ fn count_blocked_in_json(
                 *ops_unsupported += 1;
                 obj_blocked = true;
             }
+            if map.get("DLSS_Override_No_OPS").and_then(|v| v.as_bool()) == Some(false) {
+                *ops_unsupported += 1;
+                obj_blocked = true;
+            }
             if obj_blocked {
                 if let Some(name) = label {
                     blocked_apps.insert(name);
@@ -204,11 +208,13 @@ fn unlock_json_recursive(
                 }
             }
             if unlock_ops {
-                if let Some(entry) = map.get_mut("IsOpsSupported") {
-                    if entry.as_bool() == Some(false) {
-                        *entry = Value::Bool(true);
-                        *modified_flags += 1;
-                        changed_here = true;
+                for ops_key in ["IsOpsSupported", "DLSS_Override_No_OPS"] {
+                    if let Some(entry) = map.get_mut(ops_key) {
+                        if entry.as_bool() == Some(false) {
+                            *entry = Value::Bool(true);
+                            *modified_flags += 1;
+                            changed_here = true;
+                        }
                     }
                 }
             }

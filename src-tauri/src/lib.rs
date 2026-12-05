@@ -6,6 +6,7 @@ pub mod nvapp_whitelist;
 pub mod pe_version;
 pub mod repository;
 pub mod scanner;
+pub mod shader_cache;
 
 use std::fs;
 use std::path::Path;
@@ -712,6 +713,15 @@ async fn bulk_update_selected_games(
         }
         if config.skip_anti_cheat_games && game.anti_cheat.is_some() {
             continue;
+        }
+        if let Some(ref prof) = game.db_profile {
+            let ac_status = prof.anticheat_status.trim().to_ascii_lowercase();
+            if ac_status == "driver_override_only"
+                || ac_status == "drs_only"
+                || ac_status == "blocked"
+            {
+                continue;
+            }
         }
 
         let outdated: Vec<String> = game
@@ -1750,14 +1760,7 @@ async fn read_live_drs_status_cmd(
     Ok(gpu_nvapi::read_live_drs_status(resolved.as_deref()))
 }
 
-#[tauri::command]
-async fn apply_nvidia_app_whitelist(
-    unlock_ops: Option<bool>,
-    state: State<'_, AppState>,
-) -> Result<nvapp_whitelist::NvAppWhitelistStatus, String> {
-    let (flags_cleared, apps_unlocked) =
-        nvapp_whitelist::apply_nvidia_app_whitelist(unlock_ops.unwrap_or(true))?;
-
+fn reapply_all_nvidia_drs_presets(state: &State<'_, AppState>) -> Result<Option<usize>, String> {
     let (games, config, gpu) = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
         let cfg = state.config.lock().map(|c| c.clone()).unwrap_or_default();
@@ -1771,100 +1774,112 @@ async fn apply_nvidia_app_whitelist(
         (g, cfg, g_gpu)
     };
 
-    if gpu.vendor.eq_ignore_ascii_case("NVIDIA") {
-        let inherit_exes: Vec<String> = games
-            .iter()
-            .filter(|g| {
-                g.dlss_sr_preset.is_none()
-                    && g.dlss_rr_preset.is_none()
-                    && g.dlss_fg_preset.is_none()
-                    && g.dlss_fg_mode.is_none()
-            })
-            .filter_map(|g| {
-                g.custom_exe_path
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| {
-                        find_primary_game_executable(Path::new(&g.path))
-                            .map(|p| p.to_string_lossy().to_string())
-                    })
-            })
-            .collect();
-        let cleared_profiles = gpu_nvapi::clear_game_dlss_profile_blocks(&inherit_exes);
-        let _ = apply_nvapi_dlss_presets(
-            None,
-            None,
-            &config.global_dlss_preset,
-            &config.global_dlss_rr_preset,
-            &config.global_dlss_fg_preset,
-        );
-        // Ensure stale Global BaseProfile MFG overrides (e.g. DLSSG_MODE=4 / 6x from NVIDIA App)
-        // are cleaned or enforced so games do not unintentionally inherit global MFG stuttering.
-        let _ = gpu_nvapi::apply_nvapi_dlssg_mfg(
-            None,
-            None,
-            &config.global_dlss_fg_mode,
-            2,
-            None,
-        );
-        // Re-enforce explicit per-game overrides (including explicit "Off" and MFG modes)
-        for g in &games {
-            if g.dlss_sr_preset.is_some()
-                || g.dlss_rr_preset.is_some()
-                || g.dlss_fg_preset.is_some()
-                || g.dlss_fg_mode.is_some()
-            {
-                let resolved_exe = g
-                    .custom_exe_path
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| {
-                        find_primary_game_executable(Path::new(&g.path))
-                            .map(|p| p.to_string_lossy().to_string())
-                    });
-                let sr = g
-                    .dlss_sr_preset
-                    .as_deref()
-                    .unwrap_or(&config.global_dlss_preset);
-                let rr = g
-                    .dlss_rr_preset
-                    .as_deref()
-                    .unwrap_or(&config.global_dlss_rr_preset);
-                let has_fg = g.dlls.iter().any(|d| {
-                    d.dll_type == DllType::DlssG || d.filename.eq_ignore_ascii_case("sl.dlss_g.dll")
+    if !gpu.vendor.eq_ignore_ascii_case("NVIDIA") {
+        return Ok(None);
+    }
+
+    let inherit_exes: Vec<String> = games
+        .iter()
+        .filter(|g| {
+            g.dlss_sr_preset.is_none()
+                && g.dlss_rr_preset.is_none()
+                && g.dlss_fg_preset.is_none()
+                && g.dlss_fg_mode.is_none()
+        })
+        .filter_map(|g| {
+            g.custom_exe_path
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    find_primary_game_executable(Path::new(&g.path))
+                        .map(|p| p.to_string_lossy().to_string())
+                })
+        })
+        .collect();
+    let cleared_profiles = gpu_nvapi::clear_game_dlss_profile_blocks(&inherit_exes);
+    let _ = apply_nvapi_dlss_presets(
+        None,
+        None,
+        &config.global_dlss_preset,
+        &config.global_dlss_rr_preset,
+        &config.global_dlss_fg_preset,
+    );
+    // Ensure stale Global BaseProfile MFG overrides (e.g. DLSSG_MODE=4 / 6x from NVIDIA App)
+    // are cleaned or enforced so games do not unintentionally inherit global MFG stuttering.
+    let _ = gpu_nvapi::apply_nvapi_dlssg_mfg(None, None, &config.global_dlss_fg_mode, 2, None);
+
+    // Re-enforce explicit per-game overrides (including explicit "Off" and MFG modes)
+    for g in &games {
+        if g.dlss_sr_preset.is_some()
+            || g.dlss_rr_preset.is_some()
+            || g.dlss_fg_preset.is_some()
+            || g.dlss_fg_mode.is_some()
+        {
+            let resolved_exe = g
+                .custom_exe_path
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    find_primary_game_executable(Path::new(&g.path))
+                        .map(|p| p.to_string_lossy().to_string())
                 });
-                let fg = g
-                    .dlss_fg_preset
-                    .as_deref()
-                    .unwrap_or(&config.global_dlss_fg_preset);
-                let _ = apply_nvapi_dlss_presets(
-                    Some(&g.name),
-                    resolved_exe.as_deref(),
-                    sr,
-                    rr,
-                    fg,
-                );
-                if let Some(ref mode_val) = g.dlss_fg_mode {
-                    if has_fg && (!fg.eq_ignore_ascii_case("off") || mode_val.eq_ignore_ascii_case("off")) {
-                        let _ = gpu_nvapi::apply_nvapi_dlssg_mfg(
-                            Some(&g.name),
-                            resolved_exe.as_deref(),
-                            mode_val,
-                            g.dlss_fg_multiplier.unwrap_or(2),
-                            g.dlss_fg_target_fps,
-                        );
-                    } else if !has_fg {
-                        let _ = gpu_nvapi::apply_nvapi_dlssg_mfg(
-                            Some(&g.name),
-                            resolved_exe.as_deref(),
-                            "Default",
-                            2,
-                            None,
-                        );
-                    }
+            let sr = g
+                .dlss_sr_preset
+                .as_deref()
+                .unwrap_or(&config.global_dlss_preset);
+            let rr = g
+                .dlss_rr_preset
+                .as_deref()
+                .unwrap_or(&config.global_dlss_rr_preset);
+            let has_fg = g.dlls.iter().any(|d| {
+                d.dll_type == DllType::DlssG || d.filename.eq_ignore_ascii_case("sl.dlss_g.dll")
+            });
+            let fg = g
+                .dlss_fg_preset
+                .as_deref()
+                .unwrap_or(&config.global_dlss_fg_preset);
+            let _ = apply_nvapi_dlss_presets(
+                Some(&g.name),
+                resolved_exe.as_deref(),
+                sr,
+                rr,
+                fg,
+            );
+            if let Some(ref mode_val) = g.dlss_fg_mode {
+                if has_fg && (!fg.eq_ignore_ascii_case("off") || mode_val.eq_ignore_ascii_case("off"))
+                {
+                    let _ = gpu_nvapi::apply_nvapi_dlssg_mfg(
+                        Some(&g.name),
+                        resolved_exe.as_deref(),
+                        mode_val,
+                        g.dlss_fg_multiplier.unwrap_or(2),
+                        g.dlss_fg_target_fps,
+                    );
+                } else if !has_fg {
+                    let _ = gpu_nvapi::apply_nvapi_dlssg_mfg(
+                        Some(&g.name),
+                        resolved_exe.as_deref(),
+                        "Default",
+                        2,
+                        None,
+                    );
                 }
             }
         }
+    }
+
+    Ok(Some(cleared_profiles))
+}
+
+#[tauri::command]
+async fn apply_nvidia_app_whitelist(
+    unlock_ops: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<nvapp_whitelist::NvAppWhitelistStatus, String> {
+    let (flags_cleared, apps_unlocked) =
+        nvapp_whitelist::apply_nvidia_app_whitelist(unlock_ops.unwrap_or(true))?;
+
+    if let Some(cleared_profiles) = reapply_all_nvidia_drs_presets(&state)? {
         push_log(
             &state,
             "INFO",
@@ -1883,8 +1898,111 @@ async fn restart_nvidia_services_cmd(state: State<'_, AppState>) -> Result<Strin
     let msg = tokio::task::spawn_blocking(nvapp_whitelist::restart_nvidia_services)
         .await
         .map_err(|e| format!("Task join error: {}", e))??;
-    push_log(&state, "INFO", msg.clone());
+    // Re-apply Global & per-game DRS presets after service restart so any stale 0-blockers
+    // written by NVIDIA App before/during restart are cleared immediately.
+    if let Ok(Some(cleared_profiles)) = reapply_all_nvidia_drs_presets(&state) {
+        push_log(
+            &state,
+            "INFO",
+            format!(
+                "{} ({} DRS profiles cleaned & presets re-applied).",
+                msg, cleared_profiles
+            ),
+        );
+    } else {
+        push_log(&state, "INFO", msg.clone());
+    }
     Ok(msg)
+}
+
+#[tauri::command]
+async fn get_gpu_shader_cache_summary_cmd() -> Result<shader_cache::ShaderCacheSummary, String> {
+    tokio::task::spawn_blocking(shader_cache::get_gpu_shader_cache_summary)
+        .await
+        .map_err(|e| format!("Task join error: {}", e))
+}
+
+#[tauri::command]
+async fn clear_gpu_shader_caches_cmd(
+    location_ids: Option<Vec<String>>,
+    state: State<'_, AppState>,
+) -> Result<shader_cache::ShaderCacheClearResult, String> {
+    let res = tokio::task::spawn_blocking(move || shader_cache::clear_gpu_shader_caches(location_ids))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?;
+    push_log(
+        &state,
+        "INFO",
+        format!(
+            "Cleared GPU shader caches: {} files removed, {} skipped, {:.1} MB freed.",
+            res.removed_files,
+            res.skipped_files,
+            res.freed_bytes as f64 / (1024.0 * 1024.0)
+        ),
+    );
+    Ok(res)
+}
+
+#[tauri::command]
+async fn get_game_shader_cache_summary_cmd(
+    game_id: String,
+    state: State<'_, AppState>,
+) -> Result<shader_cache::ShaderCacheSummary, String> {
+    let game = {
+        let db = state.db.lock().map_err(|e| e.to_string())?;
+        let games = db.load_games().unwrap_or_default();
+        games.into_iter().find(|g| g.id == game_id)
+    }
+    .ok_or_else(|| "Game not found".to_string())?;
+
+    let name = game.name.clone();
+    let path = std::path::PathBuf::from(&game.path);
+    let launcher = game.launcher_name.clone();
+    let app_id = game.app_id.clone();
+
+    tokio::task::spawn_blocking(move || {
+        shader_cache::get_game_shader_cache_summary(&name, &path, &launcher, app_id.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))
+}
+
+#[tauri::command]
+async fn clear_game_shader_cache_cmd(
+    game_id: String,
+    state: State<'_, AppState>,
+) -> Result<shader_cache::ShaderCacheClearResult, String> {
+    let game = {
+        let db = state.db.lock().map_err(|e| e.to_string())?;
+        let games = db.load_games().unwrap_or_default();
+        games.into_iter().find(|g| g.id == game_id)
+    }
+    .ok_or_else(|| "Game not found".to_string())?;
+
+    let name = game.name.clone();
+    let path = std::path::PathBuf::from(&game.path);
+    let launcher = game.launcher_name.clone();
+    let app_id = game.app_id.clone();
+
+    let name_for_log = name.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        shader_cache::clear_game_shader_cache(&name, &path, &launcher, app_id.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?;
+
+    push_log(
+        &state,
+        "INFO",
+        format!(
+            "Cleared shader cache for {}: {} files removed, {} skipped, {:.1} MB freed.",
+            name_for_log,
+            res.removed_files,
+            res.skipped_files,
+            res.freed_bytes as f64 / (1024.0 * 1024.0)
+        ),
+    );
+    Ok(res)
 }
 
 #[tauri::command]
@@ -2549,6 +2667,10 @@ pub fn run() {
             restart_nvidia_services_cmd,
             relaunch_as_admin_cmd,
             read_live_drs_status_cmd,
+            get_gpu_shader_cache_summary_cmd,
+            clear_gpu_shader_caches_cmd,
+            get_game_shader_cache_summary_cmd,
+            clear_game_shader_cache_cmd,
             clear_app_logs,
             check_app_update,
             validate_and_save_steam_api,
