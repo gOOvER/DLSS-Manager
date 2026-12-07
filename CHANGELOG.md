@@ -17,8 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added a per-game **🧹 Clear Shader Cache** button in the **Game Details** modal that detects and safely cleans game-specific shader/Vulkan PSO caches (including **Star Citizen** `shaders` & `vulkanshadercache` under `%LOCALAPPDATA%\Star Citizen\*` while preserving `GraphicsSettings`, Steam `shadercache/<appid>`, and local `shadercache` folders).
 
 ### Changed
+- **Dependencies (`src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`):** Updated `windows-sys` to `0.101.0`, `zip` to `9.9.0`, and `sha2` to `0.11.3`.
 - **Star Citizen Protected as `Driver DRS Only` (`src-tauri/src/game_db.rs`, `src-tauri/src/lib.rs`, `wiki/Supported-Launchers-and-Anti-Cheat.md`):**
   - Switched the built-in **Star Citizen** compatibility profile from `signed_only` to `driver_override_only` and updated `update_all_games` to skip all `driver_override_only` / `drs_only` / `blocked` profiles so **Update All** keeps the original `Bin64\nvngx_dlss.dll` intact (preventing EasyAntiCheat / Vulkan NGX `GPU: DLSS Support = Unavailable` regressions after driver updates) while continuing to apply **Preset K** via NVIDIA Driver DRS + NGX OTA.
+
+### Security
+- **Dependencies (`src-tauri/Cargo.lock`):** Updated `cookie` from `0.18.2` to `0.18.3` (Dependabot security fix).
 
 ### Fixed
 - **NVIDIA App `DLSS_Override_No_OPS` & Post-Service-Restart DRS Re-Apply (`src-tauri/src/nvapp_whitelist.rs`, `src-tauri/src/lib.rs`):**
