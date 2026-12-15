@@ -1,4 +1,4 @@
-![Downloads](https://img.shields.io/badge/Downloads-13-blue)
+![Downloads](https://img.shields.io/badge/Downloads-14-blue)
 <div align="center">
   <img src=".github/assets/social-banner.png" alt="DLSS Manager Banner" width="100%" />
 
