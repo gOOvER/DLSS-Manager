@@ -20,8 +20,8 @@ use database::{
     get_app_data_dir, get_backups_dir, get_cache_dir, load_config, save_config, Database,
 };
 use game_db::{
-    annotate_games_with_db_profiles, fetch_remote_game_db, load_cached_or_seed_game_db,
-    report_games_to_remote_db, UserGameReportInput,
+    annotate_games_with_db_profiles, fetch_remote_game_db, is_drs_only_or_blocked,
+    load_cached_or_seed_game_db, report_games_to_remote_db, UserGameReportInput,
 };
 use gpu_nvapi::{
     apply_nvapi_dlss_presets, detect_gpu_info, get_dlss_indicator_state, set_dlss_indicator_state,
@@ -167,6 +167,62 @@ fn build_payload(
     })
 }
 
+/// Computes the effective NVIDIA DRS presets `(sr, rr, fg, has_fg)` for a game.
+/// Never writes RR/FG overrides onto games that lack DLSS-RR / DLSS-G DLLs.
+/// For DRS-only protected games (such as Star Citizen) that lack RR/FG, explicitly returns `"Off"`
+/// for RR and FG so they do not inherit Global BaseProfile RR/FG overrides into Vulkan NGX.
+fn resolve_effective_game_drs_presets(g: &Game, config: &AppConfig) -> (String, String, String, bool) {
+    let has_sr = g.dlls.iter().any(|d| d.dll_type == DllType::Dlss);
+    let has_rr = g.dlls.iter().any(|d| {
+        d.dll_type == DllType::DlssD || d.filename.eq_ignore_ascii_case("sl.dlss_d.dll")
+    });
+    let has_fg = g.dlls.iter().any(|d| {
+        d.dll_type == DllType::DlssG || d.filename.eq_ignore_ascii_case("sl.dlss_g.dll")
+    });
+    let drs_protected = is_drs_only_or_blocked(g);
+
+    let sr = if has_sr {
+        g.dlss_sr_preset
+            .as_deref()
+            .unwrap_or(&config.global_dlss_preset)
+            .to_string()
+    } else {
+        "Default".to_string()
+    };
+    let rr = if has_rr
+        || g.dlss_rr_preset
+            .as_deref()
+            .map(|v| v.eq_ignore_ascii_case("off"))
+            .unwrap_or(false)
+    {
+        g.dlss_rr_preset
+            .as_deref()
+            .unwrap_or(&config.global_dlss_rr_preset)
+            .to_string()
+    } else if drs_protected {
+        "Off".to_string()
+    } else {
+        "Default".to_string()
+    };
+    let fg = if has_fg
+        || g.dlss_fg_preset
+            .as_deref()
+            .map(|v| v.eq_ignore_ascii_case("off"))
+            .unwrap_or(false)
+    {
+        g.dlss_fg_preset
+            .as_deref()
+            .unwrap_or(&config.global_dlss_fg_preset)
+            .to_string()
+    } else if drs_protected {
+        "Off".to_string()
+    } else {
+        "Default".to_string()
+    };
+
+    (sr, rr, fg, has_fg)
+}
+
 #[tauri::command]
 async fn get_initial_state(state: State<'_, AppState>) -> Result<InitialPayload, String> {
     let manifest = state
@@ -188,13 +244,69 @@ async fn get_initial_state(state: State<'_, AppState>) -> Result<InitialPayload,
         .unwrap_or_default();
     config.dlss_indicator_enabled = get_dlss_indicator_state();
 
-    let (games, backups) = {
+    let game_db_profiles = state
+        .game_db
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| load_cached_or_seed_game_db());
+
+    let (mut games, mut backups) = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
         let mut g = db.load_games().unwrap_or_default();
         db.apply_overrides_and_config(&mut g, &config);
+        annotate_games_with_db_profiles(&mut g, &game_db_profiles);
         let b = db.load_backups().unwrap_or_default();
         (g, b)
     };
+
+    // Auto-self-heal: if a `driver_override_only` / `blocked` game (e.g. Star Citizen) still has a
+    // previously swapped DLL on disk and we hold its original stock backup, restore the stock DLL
+    // automatically so EasyAntiCheat / Vulkan NGX never reject DLSS or crash on launch.
+    let mut restored_backup_ids: Vec<String> = Vec::new();
+    for g in games.iter_mut() {
+        if !is_drs_only_or_blocked(g) {
+            continue;
+        }
+        let mut game_restored = false;
+        for b in backups
+            .iter()
+            .filter(|b| b.game_id == g.id && !b.added_by_updater)
+        {
+            let orig_path = Path::new(&b.original_dll_path);
+            let bak_path = Path::new(&b.backup_file_path);
+            if !orig_path.is_file() || !bak_path.is_file() {
+                continue;
+            }
+            let current_size = fs::metadata(orig_path).map(|m| m.len()).unwrap_or(0);
+            let backup_size = fs::metadata(bak_path).map(|m| m.len()).unwrap_or(0);
+            if current_size != backup_size && backup_size > 0 {
+                if restore_backup_entry(b).is_ok() {
+                    restored_backup_ids.push(b.id.clone());
+                    game_restored = true;
+                    push_log(
+                        &state,
+                        "INFO",
+                        format!(
+                            "Auto-restored original stock {} (v{}) for DRS-only protected game {} (Anti-Cheat / Vulkan NGX protection).",
+                            b.filename, b.original_version, g.name
+                        ),
+                    );
+                }
+            }
+        }
+        if game_restored {
+            let (rescanned_dlls, _) = scan_game_directory(Path::new(&g.path));
+            g.dlls = rescanned_dlls;
+        }
+    }
+    if !restored_backup_ids.is_empty() {
+        if let Ok(db) = state.db.lock() {
+            for bid in &restored_backup_ids {
+                let _ = db.delete_backup(bid);
+            }
+            backups = db.load_backups().unwrap_or(backups);
+        }
+    }
 
     // Auto-enforce saved Global & Per-Game NVIDIA DRS DLSS Presets on startup
     // (protects against GeForce Driver updates or NVIDIA App optimization resets)
@@ -217,10 +329,12 @@ async fn get_initial_state(state: State<'_, AppState>) -> Result<InitialPayload,
         );
         let mut enforced_games = 0usize;
         for g in &games {
+            let drs_protected = is_drs_only_or_blocked(g);
             let has_override = g.dlss_sr_preset.is_some()
                 || g.dlss_rr_preset.is_some()
                 || g.dlss_fg_preset.is_some()
-                || g.dlss_fg_mode.is_some();
+                || g.dlss_fg_mode.is_some()
+                || drs_protected;
             if has_override {
                 let resolved_exe = g
                     .custom_exe_path
@@ -230,51 +344,13 @@ async fn get_initial_state(state: State<'_, AppState>) -> Result<InitialPayload,
                         find_primary_game_executable(Path::new(&g.path))
                             .map(|p| p.to_string_lossy().to_string())
                     });
-                let has_sr = g.dlls.iter().any(|d| d.dll_type == DllType::Dlss);
-                let has_rr = g.dlls.iter().any(|d| {
-                    d.dll_type == DllType::DlssD || d.filename.eq_ignore_ascii_case("sl.dlss_d.dll")
-                });
-                let has_fg = g.dlls.iter().any(|d| {
-                    d.dll_type == DllType::DlssG || d.filename.eq_ignore_ascii_case("sl.dlss_g.dll")
-                });
-
-                let sr = if has_sr {
-                    g.dlss_sr_preset
-                        .as_deref()
-                        .unwrap_or(&config.global_dlss_preset)
-                } else {
-                    "Default"
-                };
-                let rr = if has_rr
-                    || g.dlss_rr_preset
-                        .as_deref()
-                        .map(|v| v.eq_ignore_ascii_case("off"))
-                        .unwrap_or(false)
-                {
-                    g.dlss_rr_preset
-                        .as_deref()
-                        .unwrap_or(&config.global_dlss_rr_preset)
-                } else {
-                    "Default"
-                };
-                let fg = if has_fg
-                    || g.dlss_fg_preset
-                        .as_deref()
-                        .map(|v| v.eq_ignore_ascii_case("off"))
-                        .unwrap_or(false)
-                {
-                    g.dlss_fg_preset
-                        .as_deref()
-                        .unwrap_or(&config.global_dlss_fg_preset)
-                } else {
-                    "Default"
-                };
+                let (sr, rr, fg, has_fg) = resolve_effective_game_drs_presets(g, &config);
                 let _ = apply_nvapi_dlss_presets(
                     Some(&g.name),
                     resolved_exe.as_deref(),
-                    sr,
-                    rr,
-                    fg,
+                    &sr,
+                    &rr,
+                    &fg,
                 );
                 if let Some(ref mode_val) = g.dlss_fg_mode {
                     if has_fg && (!fg.eq_ignore_ascii_case("off") || mode_val.eq_ignore_ascii_case("off")) {
@@ -285,7 +361,7 @@ async fn get_initial_state(state: State<'_, AppState>) -> Result<InitialPayload,
                             g.dlss_fg_multiplier.unwrap_or(2),
                             g.dlss_fg_target_fps,
                         );
-                    } else if !has_fg {
+                    } else if !has_fg && !drs_protected {
                         let _ = gpu_nvapi::apply_nvapi_dlssg_mfg(
                             Some(&g.name),
                             resolved_exe.as_deref(),
@@ -299,11 +375,12 @@ async fn get_initial_state(state: State<'_, AppState>) -> Result<InitialPayload,
             }
         }
         // Also clear NVIDIA App's blocking `0` per-game DRS overrides on games that inherit
-        // Global presets (e.g. "Squadron 42 - Star Citizen" when not overridden per-game).
+        // Global presets (excluding DRS-only protected games which receive explicit SR + RR/FG=Off).
         let inherit_exes: Vec<String> = games
             .iter()
             .filter(|g| {
-                g.dlss_sr_preset.is_none()
+                !is_drs_only_or_blocked(g)
+                    && g.dlss_sr_preset.is_none()
                     && g.dlss_rr_preset.is_none()
                     && g.dlss_fg_preset.is_none()
                     && g.dlss_fg_mode.is_none()
@@ -511,10 +588,17 @@ async fn update_single_game_dll(
         }
     }
 
+    let game_db_profiles = state
+        .game_db
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| load_cached_or_seed_game_db());
+
     let mut games = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
         let mut g = db.load_games().map_err(|e| e.to_string())?;
         db.apply_overrides_and_config(&mut g, &config);
+        annotate_games_with_db_profiles(&mut g, &game_db_profiles);
         g
     };
 
@@ -523,6 +607,13 @@ async fn update_single_game_dll(
         .find(|g| g.id == game_id)
         .cloned()
         .ok_or_else(|| format!("Game not found: {}", game_id))?;
+
+    if is_drs_only_or_blocked(&game) {
+        return Err(format!(
+            "DLL replacement blocked for {}: this game is protected as Driver DRS Only (Anti-Cheat / Vulkan NGX). Keep the stock DLL intact and use NVIDIA Driver DRS Presets instead.",
+            game.name
+        ));
+    }
 
     let existing_backups = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
@@ -584,20 +675,35 @@ async fn update_all_for_game(
         .map(|g| g.clone())
         .unwrap_or_else(|_| detect_gpu_info());
 
+    let game_db_profiles = state
+        .game_db
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| load_cached_or_seed_game_db());
+
     let (mut games, existing_backups) = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
         let mut g = db.load_games().map_err(|e| e.to_string())?;
         db.apply_overrides_and_config(&mut g, &config);
+        annotate_games_with_db_profiles(&mut g, &game_db_profiles);
         let b = db.load_backups().unwrap_or_default();
         (g, b)
     };
     annotate_games_with_config(&mut games, &manifest, &gpu, &config);
+    annotate_games_with_db_profiles(&mut games, &game_db_profiles);
 
     let game = games
         .iter()
         .find(|g| g.id == game_id)
         .cloned()
         .ok_or_else(|| format!("Game not found: {}", game_id))?;
+
+    if is_drs_only_or_blocked(&game) {
+        return Err(format!(
+            "DLL replacement blocked for {}: this game is protected as Driver DRS Only (Anti-Cheat / Vulkan NGX). Keep the stock DLL intact and use NVIDIA Driver DRS Presets instead.",
+            game.name
+        ));
+    }
 
     let any_outdated = game
         .dlls
@@ -690,6 +796,12 @@ async fn bulk_update_selected_games(
         .map(|g| g.clone())
         .unwrap_or_else(|_| detect_gpu_info());
 
+    let game_db_profiles = state
+        .game_db
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| load_cached_or_seed_game_db());
+
     let (mut games, existing_backups) = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
         let mut g = db.load_games().map_err(|e| e.to_string())?;
@@ -698,6 +810,7 @@ async fn bulk_update_selected_games(
         (g, b)
     };
     annotate_games_with_config(&mut games, &manifest, &gpu, &config);
+    annotate_games_with_db_profiles(&mut games, &game_db_profiles);
 
     let mut new_backups = Vec::new();
     let mut updated_games_count = 0usize;
@@ -714,14 +827,8 @@ async fn bulk_update_selected_games(
         if config.skip_anti_cheat_games && game.anti_cheat.is_some() {
             continue;
         }
-        if let Some(ref prof) = game.db_profile {
-            let ac_status = prof.anticheat_status.trim().to_ascii_lowercase();
-            if ac_status == "driver_override_only"
-                || ac_status == "drs_only"
-                || ac_status == "blocked"
-            {
-                continue;
-            }
+        if is_drs_only_or_blocked(game) {
+            continue;
         }
 
         let outdated: Vec<String> = game
@@ -1081,10 +1188,17 @@ async fn launch_game_cmd(
         .lock()
         .map(|c| c.clone())
         .unwrap_or_default();
+    let game_db_profiles = state
+        .game_db
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| load_cached_or_seed_game_db());
+
     let mut games = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
         let mut g = db.load_games().map_err(|e| e.to_string())?;
         db.apply_overrides_and_config(&mut g, &config);
+        annotate_games_with_db_profiles(&mut g, &game_db_profiles);
         g
     };
 
@@ -1105,27 +1219,16 @@ async fn launch_game_cmd(
                     find_primary_game_executable(Path::new(&game.path))
                         .map(|p| p.to_string_lossy().to_string())
                 });
-            let sr = game
-                .dlss_sr_preset
-                .as_deref()
-                .unwrap_or(&config.global_dlss_preset);
-            let rr = game
-                .dlss_rr_preset
-                .as_deref()
-                .unwrap_or(&config.global_dlss_rr_preset);
-            let fg = game
-                .dlss_fg_preset
-                .as_deref()
-                .unwrap_or(&config.global_dlss_fg_preset);
+            let (sr, rr, fg, has_fg) = resolve_effective_game_drs_presets(game, &config);
             let _ = apply_nvapi_dlss_presets(
                 Some(&game.name),
                 resolved_exe.as_deref(),
-                sr,
-                rr,
-                fg,
+                &sr,
+                &rr,
+                &fg,
             );
             if let Some(ref mode_val) = game.dlss_fg_mode {
-                if !fg.eq_ignore_ascii_case("off") || mode_val.eq_ignore_ascii_case("off") {
+                if has_fg && (!fg.eq_ignore_ascii_case("off") || mode_val.eq_ignore_ascii_case("off")) {
                     let _ = gpu_nvapi::apply_nvapi_dlssg_mfg(
                         Some(&game.name),
                         resolved_exe.as_deref(),
@@ -1168,13 +1271,27 @@ async fn launch_game_cmd(
 
     // 2b. Star Citizen via RSI Launcher (required for CIG auth token & EAC bootstrapper)
     if game.launcher == models::LauncherType::Rsi {
-        let rsi_candidates = [
+        let mut rsi_candidates: Vec<std::path::PathBuf> = Vec::new();
+        #[cfg(windows)]
+        {
+            use winreg::enums::HKEY_LOCAL_MACHINE;
+            use winreg::RegKey;
+            if let Ok(key) = RegKey::predef(HKEY_LOCAL_MACHINE)
+                .open_subkey("Software\\81bfc699-f883-50c7-b674-2483b6baae23")
+            {
+                if let Ok(loc) = key.get_value::<String, _>("InstallLocation") {
+                    rsi_candidates.push(Path::new(loc.trim()).join("RSI Launcher.exe"));
+                }
+            }
+        }
+        for fallback in [
             "C:\\Program Files\\Roberts Space Industries\\RSI Launcher\\RSI Launcher.exe",
             "D:\\Program Files\\Roberts Space Industries\\RSI Launcher\\RSI Launcher.exe",
             "C:\\Roberts Space Industries\\RSI Launcher\\RSI Launcher.exe",
-        ];
-        for cand in &rsi_candidates {
-            let p = Path::new(cand);
+        ] {
+            rsi_candidates.push(std::path::PathBuf::from(fallback));
+        }
+        for p in &rsi_candidates {
             if p.exists() {
                 std::process::Command::new(p)
                     .current_dir(p.parent().unwrap_or(p))
@@ -1183,7 +1300,7 @@ async fn launch_game_cmd(
                 push_log(
                     &state,
                     "INFO",
-                    format!("Launched {} via RSI Launcher ({})", game.name, cand),
+                    format!("Launched {} via RSI Launcher ({})", game.name, p.display()),
                 );
                 return Ok(format!("Launching {} via RSI Launcher...", game.name));
             }
@@ -1642,6 +1759,10 @@ async fn save_game_dlss_presets(
             })
             .unwrap_or(false);
 
+        let drs_protected = matched_game
+            .map(is_drs_only_or_blocked)
+            .unwrap_or(false);
+
         let clean_sr = if has_sr || sr_preset.trim().eq_ignore_ascii_case("off") {
             sr_preset.clone()
         } else {
@@ -1649,11 +1770,15 @@ async fn save_game_dlss_presets(
         };
         let clean_rr = if has_rr || rr_preset.trim().eq_ignore_ascii_case("off") {
             rr_preset.clone()
+        } else if drs_protected {
+            "Off".to_string()
         } else {
             "Default".to_string()
         };
         let clean_fg = if has_fg || fg_preset.trim().eq_ignore_ascii_case("off") {
             fg_preset.clone()
+        } else if drs_protected {
+            "Off".to_string()
         } else {
             "Default".to_string()
         };
@@ -1778,10 +1903,19 @@ fn reapply_all_nvidia_drs_presets(state: &State<'_, AppState>) -> Result<Option<
         return Ok(None);
     }
 
+    let game_db_profiles = state
+        .game_db
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| load_cached_or_seed_game_db());
+    let mut games = games;
+    annotate_games_with_db_profiles(&mut games, &game_db_profiles);
+
     let inherit_exes: Vec<String> = games
         .iter()
         .filter(|g| {
-            g.dlss_sr_preset.is_none()
+            !is_drs_only_or_blocked(g)
+                && g.dlss_sr_preset.is_none()
                 && g.dlss_rr_preset.is_none()
                 && g.dlss_fg_preset.is_none()
                 && g.dlss_fg_mode.is_none()
@@ -1808,12 +1942,14 @@ fn reapply_all_nvidia_drs_presets(state: &State<'_, AppState>) -> Result<Option<
     // are cleaned or enforced so games do not unintentionally inherit global MFG stuttering.
     let _ = gpu_nvapi::apply_nvapi_dlssg_mfg(None, None, &config.global_dlss_fg_mode, 2, None);
 
-    // Re-enforce explicit per-game overrides (including explicit "Off" and MFG modes)
+    // Re-enforce explicit per-game overrides (including explicit "Off", DRS-only protected games, and MFG modes)
     for g in &games {
+        let drs_protected = is_drs_only_or_blocked(g);
         if g.dlss_sr_preset.is_some()
             || g.dlss_rr_preset.is_some()
             || g.dlss_fg_preset.is_some()
             || g.dlss_fg_mode.is_some()
+            || drs_protected
         {
             let resolved_exe = g
                 .custom_exe_path
@@ -1823,27 +1959,13 @@ fn reapply_all_nvidia_drs_presets(state: &State<'_, AppState>) -> Result<Option<
                     find_primary_game_executable(Path::new(&g.path))
                         .map(|p| p.to_string_lossy().to_string())
                 });
-            let sr = g
-                .dlss_sr_preset
-                .as_deref()
-                .unwrap_or(&config.global_dlss_preset);
-            let rr = g
-                .dlss_rr_preset
-                .as_deref()
-                .unwrap_or(&config.global_dlss_rr_preset);
-            let has_fg = g.dlls.iter().any(|d| {
-                d.dll_type == DllType::DlssG || d.filename.eq_ignore_ascii_case("sl.dlss_g.dll")
-            });
-            let fg = g
-                .dlss_fg_preset
-                .as_deref()
-                .unwrap_or(&config.global_dlss_fg_preset);
+            let (sr, rr, fg, has_fg) = resolve_effective_game_drs_presets(g, &config);
             let _ = apply_nvapi_dlss_presets(
                 Some(&g.name),
                 resolved_exe.as_deref(),
-                sr,
-                rr,
-                fg,
+                &sr,
+                &rr,
+                &fg,
             );
             if let Some(ref mode_val) = g.dlss_fg_mode {
                 if has_fg && (!fg.eq_ignore_ascii_case("off") || mode_val.eq_ignore_ascii_case("off"))
@@ -1855,7 +1977,7 @@ fn reapply_all_nvidia_drs_presets(state: &State<'_, AppState>) -> Result<Option<
                         g.dlss_fg_multiplier.unwrap_or(2),
                         g.dlss_fg_target_fps,
                     );
-                } else if !has_fg {
+                } else if !has_fg && !drs_protected {
                     let _ = gpu_nvapi::apply_nvapi_dlssg_mfg(
                         Some(&g.name),
                         resolved_exe.as_deref(),

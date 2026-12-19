@@ -574,14 +574,54 @@ pub fn default_seed_game_db() -> Vec<GameProfileEntry> {
     ]
 }
 
+/// Returns `true` if a game must NOT have its on-disk upscaler DLLs replaced
+/// (anti-cheat / Vulkan NGX protected titles such as Star Citizen or Call of Duty HQ).
+/// These games keep their stock DLLs intact and receive DLSS presets via NVIDIA Driver DRS + NGX OTA.
+pub fn is_drs_only_or_blocked(game: &Game) -> bool {
+    if game.launcher == crate::models::LauncherType::Rsi
+        || game.path.to_ascii_lowercase().contains("starcitizen")
+    {
+        return true;
+    }
+    if let Some(ref prof) = game.db_profile {
+        let ac = prof.anticheat_status.trim().to_ascii_lowercase();
+        if ac == "driver_override_only" || ac == "drs_only" || ac == "blocked" {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_protected_ac_status(status: &str) -> bool {
+    let ac = status.trim().to_ascii_lowercase();
+    ac == "driver_override_only" || ac == "drs_only" || ac == "blocked"
+}
+
+fn merge_profile_preserving_safety(
+    map: &mut HashMap<String, GameProfileEntry>,
+    incoming: GameProfileEntry,
+    prefer_incoming: bool,
+) {
+    if let Some(existing) = map.get(&incoming.id) {
+        // Never allow a stale cache or remote profile to downgrade a built-in
+        // `driver_override_only` / `drs_only` / `blocked` safety status.
+        if is_protected_ac_status(&existing.anticheat_status)
+            && !is_protected_ac_status(&incoming.anticheat_status)
+        {
+            return;
+        }
+        if !prefer_incoming {
+            return;
+        }
+    }
+    map.insert(incoming.id.clone(), incoming);
+}
+
 /// Loads cached game database from `%LOCALAPPDATA%\gOOvER\DLSS-Manager\game_profiles_cache.json`
 /// and any local sibling `DLSS-Manager-OnlineDB/api/v1/games.json` repository,
-/// merged with the built-in seed profiles.
+/// merged with the built-in seed profiles (built-in safety profiles always take precedence).
 pub fn load_cached_or_seed_game_db() -> Vec<GameProfileEntry> {
     let mut map: HashMap<String, GameProfileEntry> = HashMap::new();
-    for entry in default_seed_game_db() {
-        map.insert(entry.id.clone(), entry);
-    }
 
     let cache_path = get_game_db_cache_path();
     if let Ok(content) = fs::read_to_string(&cache_path) {
@@ -592,12 +632,18 @@ pub fn load_cached_or_seed_game_db() -> Vec<GameProfileEntry> {
         }
     }
 
+    // Built-in seed profiles always override stale cached entries (e.g., Star Citizen `driver_override_only`)
+    for entry in default_seed_game_db() {
+        map.insert(entry.id.clone(), entry);
+    }
+
     // If the sibling `DLSS-Manager-OnlineDB` workspace exists locally, merge its latest `api/v1/games.json`
+    // while never downgrading built-in `driver_override_only` / `blocked` safety statuses.
     if let Some(sibling_path) = find_local_sibling_online_db() {
         if let Ok(content) = fs::read_to_string(&sibling_path) {
             if let Some(entries) = parse_game_db_json(&content) {
                 for entry in entries {
-                    map.insert(entry.id.clone(), entry);
+                    merge_profile_preserving_safety(&mut map, entry, true);
                 }
             }
         }
@@ -715,7 +761,7 @@ pub async fn fetch_remote_game_db(url: &str, api_key: &str) -> Result<Vec<GamePr
         if let Ok(body) = fs::read_to_string(&sibling) {
             if let Some(entries) = parse_game_db_json(&body) {
                 for entry in entries {
-                    map.insert(entry.id.clone(), entry);
+                    merge_profile_preserving_safety(&mut map, entry, true);
                 }
             }
         }
@@ -803,15 +849,14 @@ pub fn match_game_profile(
 pub fn annotate_games_with_db_profiles(games: &mut [Game], profiles: &[GameProfileEntry]) {
     for g in games.iter_mut() {
         if let Some(profile) = match_game_profile(g, profiles) {
-            let ac = profile.anticheat_status.to_ascii_lowercase();
-            if ac == "blocked" || ac == "driver_override_only" || ac == "drs_only" {
-                for d in g.dlls.iter_mut() {
-                    d.update_available = false;
-                }
-            }
             g.db_profile = Some(profile);
         } else {
             g.db_profile = None;
+        }
+        if is_drs_only_or_blocked(g) {
+            for d in g.dlls.iter_mut() {
+                d.update_available = false;
+            }
         }
     }
 }

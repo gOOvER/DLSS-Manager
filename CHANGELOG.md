@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Dependencies (`src-tauri/Cargo.lock`):** Updated `cookie` from `0.18.2` to `0.18.3` (Dependabot security fix).
 
 ### Fixed
+- **Permanent Star Citizen Launch, EAC & DLSS Protection (`src-tauri/src/game_db.rs`, `src-tauri/src/lib.rs`):**
+  - Fixed `load_cached_or_seed_game_db()` merge order so stale online/cached `game_profiles_cache.json` entries (e.g., `signed_only`) can never overwrite or downgrade built-in `driver_override_only` / `blocked` safety profiles such as **Star Citizen**.
+  - Enforced `driver_override_only` / `blocked` DLL replacement protection in `update_single_game_dll` and `update_all_for_game` (not only `bulk_update_selected_games`) and added a hard RSI / Star Citizen safety guard so `Bin64\nvngx_dlss.dll` can never be overwritten on disk.
+  - Added automatic startup self-healing in `get_initial_state` that restores the original stock DLL from backup if a `driver_override_only` / `blocked` game still has a previously swapped DLL on disk.
+  - Fixed `launch_game_cmd`, `reapply_all_drs_presets`, and `save_game_dlss_presets` to respect per-game DLL capabilities (`has_sr` / `has_rr` / `has_fg`) and explicitly set `RR = Off` (`0x10E41E02 = 0`) and `FG = Off` (`0x10E41E03 = 0`, `0x10308298 = 0`) on DRS-only SR games like **Star Citizen** so they never inherit global BaseProfile RR/FG overrides into Vulkan NGX, while keeping **SR Preset K** active.
+  - Added Windows Registry (`HKLM\Software\81bfc699-f883-50c7-b674-2483b6baae23`) lookup for `RSI Launcher.exe` in `launch_game_cmd`.
 - **NVIDIA App `DLSS_Override_No_OPS` & Post-Service-Restart DRS Re-Apply (`src-tauri/src/nvapp_whitelist.rs`, `src-tauri/src/lib.rs`):**
   - Also detect and unlock `"DLSS_Override_No_OPS": false` → `true` inside `ApplicationStorage.json` (matching `fingerprint.db`).
   - Automatically clear stale `0`-blockers and re-apply global & per-game NVIDIA DRS presets immediately after `restart_nvidia_services_cmd` (**Restart NVIDIA Service**) completes.
