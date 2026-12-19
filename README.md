@@ -16,7 +16,11 @@
   [![License](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
   [![Contributors](https://img.shields.io/badge/Contributors-CONTRIBUTORS.md-a3e635?logo=github)](CONTRIBUTORS.md)
   [![Support](https://img.shields.io/badge/Support-donate.goover.dev-ff69b4?logo=ko-fi&logoColor=white)](https://donate.goover.dev)
+  [![Status](https://img.shields.io/badge/Status-Archived-lightgrey.svg)](#)
 </div>
+
+> [!WARNING]
+> **Project Archived / Discontinued (2026-12-19):** I have decided to discontinue and archive **DLSS Manager**. Ongoing breaking changes across NVIDIA drivers, the NVIDIA App, Vulkan/NGX, and anti-cheat systems (such as EasyAntiCheat) have made maintaining reliable DLL swapping and driver overrides unsustainable. This repository remains available in read-only mode for reference; no further updates, releases, or support will be provided.
 
 ---
 
